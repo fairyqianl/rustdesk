@@ -218,7 +218,9 @@ impl VRamEncoder {
 
     pub fn available(format: CodecFormat) -> Vec<FeatureContext> {
         #[cfg(windows)]
-        if std::env::var("RUSTDESK_TEST_DISABLE_VRAM_ENCODE").as_deref() == Ok("1") {
+        if option_env!("RUSTDESK_BUILD_DISABLE_VRAM_ENCODE") == Some("1")
+            || std::env::var("RUSTDESK_TEST_DISABLE_VRAM_ENCODE").as_deref() == Ok("1")
+        {
             return vec![];
         }
         let fallbacks = FALLBACK_GDI_DISPLAYS.lock().unwrap().clone();

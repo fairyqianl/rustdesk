@@ -15,8 +15,16 @@ env:
 jobs:
   generate-bridge:
     uses: ./.github/workflows/dxgi-hwram-bridge.yml
+  build-window-helper:
+    uses: ./.github/workflows/third-party-RustDeskTempTopMostWindow.yml
+    with:
+      upload-artifact: true
+      target: windows-2022
+      configuration: Release
+      platform: x64
+      target_version: Windows10
   build-windows-x64:
-    needs: generate-bridge
+    needs: [generate-bridge, build-window-helper]
     runs-on: windows-2022
     timeout-minutes: 120
     steps:
@@ -122,20 +130,36 @@ jobs:
         shell: bash
 
       - name: Build rustdesk
+        env:
+          RUSTDESK_BUILD_DISABLE_VRAM_ENCODE: "1"
         run: |
           # Windows: build RustDesk
           # --hwcodec is shared by all Windows targets; per-target extras (e.g. --vram) come from the matrix
           python3 .\build.py --portable --flutter --skip-portable-pack --hwcodec --vram
           mv ./flutter/build/windows/x64/runner/Release ./rustdesk
-      - name: Check built files and record hashes
+      - name: Restore Windows helper
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c
+        with:
+          name: topmostwindow-artifacts-x64
+          path: rustdesk/
+      - name: Build single-file installer
+        shell: bash
         run: |
-          Get-Item rustdesk/rustdesk.exe,rustdesk/librustdesk.dll -ErrorAction Stop
-          Get-ChildItem rustdesk -Recurse -File | Get-FileHash | ForEach-Object {
-            "$($_.Hash) *$([IO.Path]::GetRelativePath((Resolve-Path rustdesk).Path, $_.Path))"
-          } | Set-Content rustdesk/SHA256SUMS.txt
-      - name: Upload unsigned portable folder
+          sed -i '/dpiAware/d' res/manifest.xml
+          pushd ./libs/portable
+          pip3 install -r requirements.txt
+          python3 ./generate.py -f ../../rustdesk/ -o . -e ../../rustdesk/rustdesk.exe
+          popd
+          mkdir -p ./installer
+          mv ./target/release/rustdesk-portable-packer.exe ./installer/rustdesk-1.5.3-dxgi-hwram-x64-install.exe
+      - name: Record installer hash
+        run: |
+          Get-ChildItem installer -Filter *.exe -File | Get-FileHash | ForEach-Object {
+            "$($_.Hash) *$([IO.Path]::GetFileName($_.Path))"
+          } | Set-Content installer/SHA256SUMS.txt
+      - name: Upload unsigned installer
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: rustdesk-1.5.3-dxgi-hwram-windows-x64
-          path: rustdesk/
+          name: rustdesk-1.5.3-dxgi-hwram-windows-x64-installer
+          path: installer/
           if-no-files-found: error
