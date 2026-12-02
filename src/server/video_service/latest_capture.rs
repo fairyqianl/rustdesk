@@ -22,11 +22,13 @@ struct State {
 type Shared = Arc<(Mutex<State>, Condvar)>;
 
 pub(super) struct LatestCapture {
-    fallback: Box<dyn TraitCapturer>,
+    fallback: Option<Capturer>,
     shared: Shared,
     worker: Option<JoinHandle<()>>,
     front: Vec<u8>,
     last_admitted: Option<Instant>,
+    index: usize,
+    origin: (i32, i32),
     width: usize,
     height: usize,
 }
@@ -39,6 +41,8 @@ impl LatestCapture {
         width: usize,
         height: usize,
     ) -> Box<dyn TraitCapturer> {
+        // A process may hold only one desktop duplication for this output.
+        drop(fallback);
         let shared: Shared = Default::default();
         let worker_shared = shared.clone();
         let worker = thread::Builder::new()
@@ -50,21 +54,24 @@ impl LatestCapture {
                 worker_shared.0.lock().unwrap().failed = true;
                 worker_shared.1.notify_one();
             });
-        match worker {
-            Ok(worker) => Box::new(Self {
-                fallback,
-                shared,
-                worker: Some(worker),
-                front: Vec::new(),
-                last_admitted: None,
-                width,
-                height,
-            }),
+        let worker = match worker {
+            Ok(worker) => Some(worker),
             Err(err) => {
                 hbb_common::log::warn!("Could not start DXGI worker: {err}");
-                fallback
+                None
             }
-        }
+        };
+        Box::new(Self {
+            fallback: None,
+            shared,
+            worker,
+            front: Vec::new(),
+            last_admitted: None,
+            index,
+            origin,
+            width,
+            height,
+        })
     }
 
     fn stop_worker(&mut self) {
@@ -73,6 +80,15 @@ impl LatestCapture {
             self.shared.1.notify_one();
             let _ = worker.join();
         }
+    }
+
+    fn serial(&mut self) -> io::Result<&mut Capturer> {
+        self.stop_worker();
+        if self.fallback.is_none() {
+            let display = find_display(self.index, self.origin, self.width, self.height)?;
+            self.fallback = Some(Capturer::new(display)?);
+        }
+        Ok(self.fallback.as_mut().unwrap())
     }
 }
 
@@ -85,7 +101,7 @@ impl Drop for LatestCapture {
 impl TraitCapturer for LatestCapture {
     fn frame<'a>(&'a mut self, period: Duration) -> io::Result<Frame<'a>> {
         if self.worker.is_none() {
-            return self.fallback.frame(period);
+            return self.serial()?.frame(period);
         }
         let remaining = self
             .last_admitted
@@ -105,8 +121,7 @@ impl TraitCapturer for LatestCapture {
             .unwrap();
         if state.failed {
             drop(state);
-            self.stop_worker();
-            return self.fallback.frame(period);
+            return self.serial()?.frame(period);
         }
         let frame = state
             .pending
@@ -125,12 +140,11 @@ impl TraitCapturer for LatestCapture {
     }
 
     fn is_gdi(&self) -> bool {
-        self.fallback.is_gdi()
+        self.fallback.as_ref().is_some_and(|capture| capture.is_gdi())
     }
 
     fn set_gdi(&mut self) -> bool {
-        self.stop_worker();
-        self.fallback.set_gdi()
+        self.serial().map(|capture| capture.set_gdi()).unwrap_or(false)
     }
 
     fn paces_capture(&self) -> bool {
@@ -139,15 +153,16 @@ impl TraitCapturer for LatestCapture {
 
     #[cfg(feature = "vram")]
     fn device(&self) -> scrap::AdapterDevice {
-        self.fallback.device()
+        self.fallback.as_ref().map(|capture| capture.device()).unwrap_or_default()
     }
 
     #[cfg(feature = "vram")]
     fn set_output_texture(&mut self, texture: bool) {
-        if texture {
-            self.stop_worker();
+        if texture || self.fallback.is_some() {
+            if let Ok(capture) = self.serial() {
+                capture.set_output_texture(texture);
+            }
         }
-        self.fallback.set_output_texture(texture);
     }
 }
 
@@ -162,15 +177,12 @@ fn produce(
     if desktop_changed() && !try_change_desktop() {
         return Err(io::Error::from(io::ErrorKind::PermissionDenied));
     }
-    let display = Display::all()?
-        .into_iter()
-        .nth(index)
-        .filter(|d| (d.origin(), d.width(), d.height()) == (origin, width, height))
-        .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))?;
+    let display = find_display(index, origin, width, height)?;
     let mut capturer = Capturer::new(display)?;
     if capturer.is_gdi() {
         return Err(io::Error::from(io::ErrorKind::Unsupported));
     }
+    hbb_common::log::info!("DXGI latest-frame worker owns desktop duplication");
     let mut bytes = Vec::new();
     loop {
         if shared.0.lock().unwrap().stop {
@@ -203,4 +215,12 @@ fn produce(
         }
         shared.1.notify_one();
     }
+}
+
+fn find_display(index: usize, origin: (i32, i32), width: usize, height: usize) -> io::Result<Display> {
+    Display::all()?
+        .into_iter()
+        .nth(index)
+        .filter(|d| (d.origin(), d.width(), d.height()) == (origin, width, height))
+        .ok_or_else(|| io::Error::from(io::ErrorKind::NotFound))
 }

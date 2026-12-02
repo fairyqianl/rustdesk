@@ -705,7 +705,6 @@ fn run(vs: VideoService) -> ResultType<()> {
     {
         let (index, origin, width, height) = (c.current, c.origin, c.width, c.height);
         c.capturer = latest_capture::LatestCapture::wrap(c.capturer, index, origin, width, height);
-        log::info!("DXGI latest-frame capture active: {}", c.paces_capture());
     }
     #[cfg(target_os = "android")]
     if vs.source.is_monitor() {
@@ -928,7 +927,7 @@ fn run(vs: VideoService) -> ResultType<()> {
                     .map(|started| started.elapsed() >= DXGI_RECOVERY_FRAME_GRACE)
                     .unwrap_or(true)
                 {
-                    if try_gdi > 0 && !c.is_gdi() {
+                    if try_gdi > 0 && !c.is_gdi() && !c.paces_capture() {
                         if try_gdi > 3 {
                             c.set_gdi();
                             try_gdi = 0;
