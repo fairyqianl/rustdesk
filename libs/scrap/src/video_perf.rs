@@ -15,12 +15,13 @@ pub enum Stage {
     FetchWait,
     SendQueue,
     SocketWrite,
+    SleepRequested,
     Sleep,
 }
 
-const STAGES: [&str; 9] = [
+const STAGES: [&str; 10] = [
     "capture", "dxgi_acquire", "dxgi_readback", "convert", "hwram_encode",
-    "fetch_wait", "send_queue", "socket_write", "sleep",
+    "fetch_wait", "send_queue", "socket_write", "sleep_requested", "sleep",
 ];
 
 struct Window {
@@ -31,6 +32,21 @@ struct Window {
     capture_errors: u64,
     encoded_frames: u64,
     sent_frames: u64,
+    dxgi: DxgiWindow,
+}
+
+#[derive(Default)]
+struct DxgiWindow {
+    timeout_ms: u32,
+    acquired: u64,
+    timed_out: u64,
+    failed: u64,
+    no_present: u64,
+    accumulated: u64,
+    coalesced: u64,
+    first_present_qpc: i64,
+    last_present_qpc: i64,
+    present_during_encode: u64,
 }
 
 impl Window {
@@ -43,12 +59,73 @@ impl Window {
             capture_errors: 0,
             encoded_frames: 0,
             sent_frames: 0,
+            dxgi: DxgiWindow::default(),
         }
     }
 }
 
 lazy_static::lazy_static! {
     static ref WINDOW: Mutex<Window> = Mutex::new(Window::new(Instant::now()));
+}
+
+#[cfg(windows)]
+thread_local! {
+    static LAST_ENCODE_QPC: std::cell::Cell<(i64, i64)> = std::cell::Cell::new((0, 0));
+}
+
+#[cfg(windows)]
+fn qpc() -> i64 {
+    unsafe {
+        let mut value = std::mem::zeroed();
+        winapi::um::profileapi::QueryPerformanceCounter(&mut value);
+        *value.QuadPart()
+    }
+}
+
+#[cfg(windows)]
+pub fn encode_qpc_start() -> i64 {
+    if enabled() { qpc() } else { 0 }
+}
+
+#[cfg(windows)]
+pub fn encode_qpc_end(start: i64) {
+    if start != 0 {
+        LAST_ENCODE_QPC.with(|last| last.set((start, qpc())));
+    }
+}
+
+#[cfg(windows)]
+pub fn dxgi_acquire(timeout_ms: u32, result: i32, frame: Option<(u32, i64)>) {
+    use winapi::shared::winerror::DXGI_ERROR_WAIT_TIMEOUT;
+    if !enabled() {
+        return;
+    }
+    let mut window = WINDOW.lock().unwrap();
+    let stats = &mut window.dxgi;
+    stats.timeout_ms = timeout_ms;
+    match frame {
+        Some((accumulated, present)) => {
+            stats.acquired += 1;
+            if present == 0 {
+                stats.no_present += 1;
+                return;
+            }
+            stats.accumulated += u64::from(accumulated);
+            stats.coalesced += u64::from(accumulated.saturating_sub(1));
+            if stats.first_present_qpc == 0 {
+                stats.first_present_qpc = present;
+            }
+            stats.last_present_qpc = present;
+            LAST_ENCODE_QPC.with(|last| {
+                let (start, end) = last.get();
+                if start != 0 && (start..=end).contains(&present) {
+                    stats.present_during_encode += 1;
+                }
+            });
+        }
+        None if result == DXGI_ERROR_WAIT_TIMEOUT => stats.timed_out += 1,
+        None => stats.failed += 1,
+    }
 }
 
 pub fn enabled() -> bool {
@@ -143,6 +220,24 @@ pub fn flush(target_fps: u32, viewer_cap: u32) {
         let _ = std::fmt::Write::write_fmt(
             &mut stages,
             format_args!(" {name}_n={n} {name}_avg_us={avg:.1} {name}_p95_us={p95}"),
+        );
+    }
+    #[cfg(windows)]
+    if window.dxgi.acquired + window.dxgi.timed_out + window.dxgi.failed > 0 {
+        let frequency = unsafe {
+            let mut value = std::mem::zeroed();
+            winapi::um::profileapi::QueryPerformanceFrequency(&mut value);
+            *value.QuadPart()
+        };
+        let d = &window.dxgi;
+        let _ = std::fmt::Write::write_fmt(
+            &mut stages,
+            format_args!(
+                " dxgi_timeout_ms={} dxgi_ok={} dxgi_timeouts={} dxgi_failed={} dxgi_no_present={} dxgi_accumulated={} dxgi_coalesced={} dxgi_first_present_qpc={} dxgi_last_present_qpc={} dxgi_qpc_hz={} dxgi_present_during_encode={}",
+                d.timeout_ms, d.acquired, d.timed_out, d.failed, d.no_present,
+                d.accumulated, d.coalesced, d.first_present_qpc, d.last_present_qpc,
+                frequency, d.present_during_encode,
+            ),
         );
     }
     let unix_ms = SystemTime::now()

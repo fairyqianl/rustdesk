@@ -1038,8 +1038,13 @@ fn run(vs: VideoService) -> ResultType<()> {
         // may need to enable frame(timeout)
         log::trace!("{:?} {:?}", time::Instant::now(), elapsed);
         if elapsed < spf {
+            let remaining = spf - elapsed;
+            scrap::video_perf::sample_us(
+                scrap::video_perf::Stage::SleepRequested,
+                remaining.as_micros() as u64,
+            );
             let sleep_start = scrap::video_perf::start();
-            std::thread::sleep(spf - elapsed);
+            std::thread::sleep(remaining);
             scrap::video_perf::finish(scrap::video_perf::Stage::Sleep, sleep_start);
         }
     }

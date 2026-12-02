@@ -115,8 +115,12 @@ impl EncoderApi for HwRamEncoder {
         let mut vf = VideoFrame::new();
         let mut frames = Vec::new();
         let yuv = input.yuv()?;
+        #[cfg(windows)]
+        let encode_qpc = crate::video_perf::encode_qpc_start();
         let encode_start = crate::video_perf::start();
         let encoded = self.encode(yuv, ms);
+        #[cfg(windows)]
+        crate::video_perf::encode_qpc_end(encode_qpc);
         crate::video_perf::finish(crate::video_perf::Stage::Encode, encode_start);
         for frame in encoded.with_context(|| "Failed to encode")? {
             frames.push(EncodedVideoFrame {

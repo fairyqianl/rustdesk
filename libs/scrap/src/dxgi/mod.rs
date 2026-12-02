@@ -448,6 +448,11 @@ impl Capturer {
         let acquire_start = crate::video_perf::start();
         let acquired = (*self.duplication.0).AcquireNextFrame(timeout, &mut info, &mut frame);
         crate::video_perf::finish(crate::video_perf::Stage::Acquire, acquire_start);
+        if crate::video_perf::enabled() {
+            let metadata = (acquired >= 0)
+                .then(|| (info.AccumulatedFrames, *info.LastPresentTime.QuadPart()));
+            crate::video_perf::dxgi_acquire(timeout, acquired, metadata);
+        }
         wrap_hresult(acquired)?;
         self.frame_state = FrameState::Acquired;
         let frame = ComPtr(frame);
