@@ -65,6 +65,8 @@ use std::{
 pub const OPTION_REFRESH: &'static str = "refresh";
 
 mod static_refresh;
+#[cfg(windows)]
+mod latest_capture;
 
 #[cfg(windows)]
 const DXGI_RECOVERY_LIMIT: usize = 3;
@@ -692,6 +694,19 @@ fn run(vs: VideoService) -> ResultType<()> {
     };
     #[cfg(feature = "vram")]
     c.set_output_texture(encoder.input_texture());
+    #[cfg(all(windows, feature = "hwcodec"))]
+    if vs.source.is_monitor()
+        && !last_portable_service_running
+        && c.privacy_mode_id == INVALID_PRIVACY_MODE_CONN_ID
+        && c._capturer_privacy_mode_id == INVALID_PRIVACY_MODE_CONN_ID
+        && !c.is_gdi()
+        && matches!(&encoder_cfg, EncoderCfg::HWRAM(config) if config.name == "h264_qsv")
+        && scrap::video_perf::capture_optimization_enabled()
+    {
+        let (index, origin, width, height) = (c.current, c.origin, c.width, c.height);
+        c.capturer = latest_capture::LatestCapture::wrap(c.capturer, index, origin, width, height);
+        log::info!("DXGI latest-frame capture active: {}", c.paces_capture());
+    }
     #[cfg(target_os = "android")]
     if vs.source.is_monitor() {
         if let Err(e) = check_change_scale(encoder.is_hardware()) {
@@ -1037,7 +1052,11 @@ fn run(vs: VideoService) -> ResultType<()> {
         let elapsed = now.elapsed();
         // may need to enable frame(timeout)
         log::trace!("{:?} {:?}", time::Instant::now(), elapsed);
-        if elapsed < spf {
+        #[cfg(windows)]
+        let paced_capture = c.paces_capture();
+        #[cfg(not(windows))]
+        let paced_capture = false;
+        if elapsed < spf && !paced_capture {
             let remaining = spf - elapsed;
             scrap::video_perf::sample_us(
                 scrap::video_perf::Stage::SleepRequested,

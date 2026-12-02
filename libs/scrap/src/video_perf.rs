@@ -15,13 +15,16 @@ pub enum Stage {
     FetchWait,
     SendQueue,
     SocketWrite,
+    PendingAge,
+    PendingOverwrite,
     SleepRequested,
     Sleep,
 }
 
-const STAGES: [&str; 10] = [
+const STAGES: [&str; 12] = [
     "capture", "dxgi_acquire", "dxgi_readback", "convert", "hwram_encode",
-    "fetch_wait", "send_queue", "socket_write", "sleep_requested", "sleep",
+    "fetch_wait", "send_queue", "socket_write", "pending_age", "pending_overwrite",
+    "sleep_requested", "sleep",
 ];
 
 struct Window {
@@ -130,6 +133,12 @@ pub fn dxgi_acquire(timeout_ms: u32, result: i32, frame: Option<(u32, i64)>) {
 
 pub fn enabled() -> bool {
     option_env!("RUSTDESK_BUILD_VIDEO_PERF") == Some("1")
+}
+
+#[cfg(windows)]
+pub fn capture_optimization_enabled() -> bool {
+    option_env!("RUSTDESK_BUILD_CAPTURE_OPTIMIZATION") == Some("1")
+        && hbb_common::config::Config::get_option("enable-dxgi-hwram-optimization") != "N"
 }
 
 pub fn start() -> Option<Instant> {
