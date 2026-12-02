@@ -1,8 +1,8 @@
-name: RustDesk 1.5.3 DXGI HWRAM diagnostic
+name: RustDesk 1.5.3 video performance diagnostics
 on:
   workflow_dispatch:
   push:
-    branches: [codex/rustdesk-dxgi-hwram]
+    branches: [codex/rustdesk-video-perf]
 permissions:
   contents: read
 env:
@@ -132,6 +132,7 @@ jobs:
       - name: Build rustdesk
         env:
           RUSTDESK_BUILD_DISABLE_VRAM_ENCODE: "1"
+          RUSTDESK_BUILD_VIDEO_PERF: "1"
         run: |
           # Windows: build RustDesk
           # --hwcodec is shared by all Windows targets; per-target extras (e.g. --vram) come from the matrix
@@ -151,7 +152,7 @@ jobs:
           python3 ./generate.py -f ../../rustdesk/ -o . -e ../../rustdesk/rustdesk.exe
           popd
           mkdir -p ./installer
-          mv ./target/release/rustdesk-portable-packer.exe ./installer/rustdesk-1.5.3-dxgi-hwram-x64-install.exe
+          mv ./target/release/rustdesk-portable-packer.exe ./installer/rustdesk-1.5.3-video-perf-x64-install.exe
       - name: Record installer hash
         run: |
           Get-ChildItem installer -Filter *.exe -File | Get-FileHash | ForEach-Object {
@@ -160,6 +161,6 @@ jobs:
       - name: Upload unsigned installer
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
         with:
-          name: rustdesk-1.5.3-dxgi-hwram-windows-x64-installer
+          name: rustdesk-1.5.3-video-perf-windows-x64-installer
           path: installer/
           if-no-files-found: error

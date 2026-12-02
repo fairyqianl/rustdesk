@@ -114,10 +114,11 @@ impl EncoderApi for HwRamEncoder {
     fn encode_to_message(&mut self, input: EncodeInput, ms: i64) -> ResultType<VideoFrame> {
         let mut vf = VideoFrame::new();
         let mut frames = Vec::new();
-        for frame in self
-            .encode(input.yuv()?, ms)
-            .with_context(|| "Failed to encode")?
-        {
+        let yuv = input.yuv()?;
+        let encode_start = crate::video_perf::start();
+        let encoded = self.encode(yuv, ms);
+        crate::video_perf::finish(crate::video_perf::Stage::Encode, encode_start);
+        for frame in encoded.with_context(|| "Failed to encode")? {
             frames.push(EncodedVideoFrame {
                 data: Bytes::from(frame.data),
                 pts: frame.pts,
@@ -135,6 +136,7 @@ impl EncoderApi for HwRamEncoder {
                 DataFormat::H265 => vf.set_h265s(frames),
                 _ => bail!("unsupported format: {:?}", self.format),
             }
+            crate::video_perf::encoded(&vf);
             Ok(vf)
         } else {
             Err(anyhow!("no valid frame"))

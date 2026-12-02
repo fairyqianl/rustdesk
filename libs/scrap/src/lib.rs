@@ -24,3 +24,4 @@ pub mod dxgi;
 pub mod android;
 
 mod common;
+pub mod video_perf;

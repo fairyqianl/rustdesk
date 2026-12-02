@@ -664,7 +664,7 @@ impl VideoQoS {
     }
 
     #[inline]
-    fn highest_fps(&self) -> u32 {
+    pub(super) fn highest_fps(&self) -> u32 {
         self.users
             .values()
             .map(|u| u.fps_cap())

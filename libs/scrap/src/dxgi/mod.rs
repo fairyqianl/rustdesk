@@ -445,7 +445,10 @@ impl Capturer {
         #[allow(invalid_value)]
         let mut info = mem::MaybeUninit::uninit().assume_init();
 
-        wrap_hresult((*self.duplication.0).AcquireNextFrame(timeout, &mut info, &mut frame))?;
+        let acquire_start = crate::video_perf::start();
+        let acquired = (*self.duplication.0).AcquireNextFrame(timeout, &mut info, &mut frame);
+        crate::video_perf::finish(crate::video_perf::Stage::Acquire, acquire_start);
+        wrap_hresult(acquired)?;
         self.frame_state = FrameState::Acquired;
         let frame = ComPtr(frame);
 
@@ -455,6 +458,7 @@ impl Capturer {
 
         #[allow(invalid_value)]
         let mut rect = mem::MaybeUninit::uninit().assume_init();
+        let readback_start = crate::video_perf::start();
         if self.fastlane {
             wrap_hresult((*self.duplication.0).MapDesktopSurface(&mut rect))?;
             self.frame_state = FrameState::Mapped;
@@ -463,6 +467,7 @@ impl Capturer {
             wrap_hresult((*self.surface.0).Map(&mut rect, DXGI_MAP_READ))?;
             self.frame_state = FrameState::Mapped;
         }
+        crate::video_perf::finish(crate::video_perf::Stage::Readback, readback_start);
         Ok((rect.pBits, rect.Pitch))
     }
 

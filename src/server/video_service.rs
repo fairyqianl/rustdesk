@@ -815,10 +815,14 @@ fn run(vs: VideoService) -> ResultType<()> {
 
         let time = now - start;
         let ms = (time.as_secs() * 1000 + time.subsec_millis() as u64) as i64;
-        let res = match c.frame(spf) {
+        let capture_start = scrap::video_perf::start();
+        let captured = c.frame(spf);
+        scrap::video_perf::finish(scrap::video_perf::Stage::Capture, capture_start);
+        let res = match captured {
             Ok(frame) => {
                 repeat_encode_counter = 0;
                 if frame.valid() {
+                    scrap::video_perf::capture(scrap::video_perf::Capture::New);
                     let screenshot_key = (vs.source, display_idx);
                     let screenshot = SCREENSHOTS.lock().unwrap().remove(&screenshot_key);
                     if let Some(mut screenshot) = screenshot {
@@ -866,7 +870,10 @@ fn run(vs: VideoService) -> ResultType<()> {
                         }
                     }
 
-                    let frame = frame.to(encoder.yuvfmt(), &mut yuv, &mut mid_data)?;
+                    let convert_start = scrap::video_perf::start();
+                    let converted = frame.to(encoder.yuvfmt(), &mut yuv, &mut mid_data);
+                    scrap::video_perf::finish(scrap::video_perf::Stage::Convert, convert_start);
+                    let frame = converted?;
                     static_refresh.on_frame(&frame);
                     let result = handle_one_frame(
                         display_idx,
@@ -900,6 +907,7 @@ fn run(vs: VideoService) -> ResultType<()> {
 
         match res {
             Err(ref e) if e.kind() == WouldBlock => {
+                scrap::video_perf::capture(scrap::video_perf::Capture::WouldBlock);
                 #[cfg(windows)]
                 if dxgi_recovery_started
                     .map(|started| started.elapsed() >= DXGI_RECOVERY_FRAME_GRACE)
@@ -964,6 +972,7 @@ fn run(vs: VideoService) -> ResultType<()> {
                 )?;
             }
             Err(err) => {
+                scrap::video_perf::capture(scrap::video_perf::Capture::Error);
                 #[cfg(windows)]
                 // The display-change check can restart capture before error handling below.
                 let recovery_attempt = if !c.is_gdi() && err.kind() == ConnectionReset {
@@ -1020,12 +1029,18 @@ fn run(vs: VideoService) -> ResultType<()> {
             }
         }
         DISPLAY_CONN_IDS.lock().unwrap().remove(&display_idx);
+        scrap::video_perf::sample_us(
+            scrap::video_perf::Stage::FetchWait,
+            wait_begin.elapsed().as_micros() as u64,
+        );
 
         let elapsed = now.elapsed();
         // may need to enable frame(timeout)
         log::trace!("{:?} {:?}", time::Instant::now(), elapsed);
         if elapsed < spf {
+            let sleep_start = scrap::video_perf::start();
             std::thread::sleep(spf - elapsed);
+            scrap::video_perf::finish(scrap::video_perf::Stage::Sleep, sleep_start);
         }
     }
 
@@ -1492,10 +1507,12 @@ fn check_qos(
     }
     if second_instant.elapsed() > Duration::from_secs(1) {
         *second_instant = Instant::now();
+        let perf = (video_qos.fps(), video_qos.highest_fps());
         video_qos.update_display_data(&name, *send_counter);
         *send_counter = 0;
+        drop(video_qos);
+        scrap::video_perf::flush(perf.0, perf.1);
     }
-    drop(video_qos);
     Ok(())
 }
 

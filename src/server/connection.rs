@@ -1077,15 +1077,29 @@ impl Connection {
                     }
                 }
                 Some((instant, value)) = rx_video.recv() => {
+                    let mut sent_frames = 0;
+                    if scrap::video_perf::enabled() {
+                        if let Some(message::Union::VideoFrame(vf)) = &value.union {
+                            sent_frames = scrap::video_perf::h26x_frames(vf);
+                            scrap::video_perf::sample_us(
+                                scrap::video_perf::Stage::SendQueue,
+                                instant.elapsed().as_micros() as u64,
+                            );
+                        }
+                    }
                     if !conn.video_ack_required {
                         if let Some(message::Union::VideoFrame(vf)) = &value.union {
                             video_service::notify_video_frame_fetched(vf.display as usize, id, Some(instant.into()));
                         }
                     }
-                    if let Err(err) = conn.stream.send(&value as &Message).await {
+                    let write_start = scrap::video_perf::start();
+                    let sent = conn.stream.send(&value as &Message).await;
+                    scrap::video_perf::finish(scrap::video_perf::Stage::SocketWrite, write_start);
+                    if let Err(err) = sent {
                         conn.on_close(&err.to_string(), false).await;
                         break;
                     }
+                    scrap::video_perf::sent(sent_frames);
                 },
                 Some((instant, value)) = rx.recv() => {
                     let latency = instant.elapsed().as_millis() as i64;
